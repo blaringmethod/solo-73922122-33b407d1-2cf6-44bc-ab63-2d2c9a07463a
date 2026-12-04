@@ -1,8 +1,10 @@
 import type { LayerId, ScrollSpec } from '../data/scrolls';
 import { getScroll } from '../data/scrolls';
-import type { Rect, TileCoord } from './geometry';
-import { intersectingTiles, parseTileKey, sameTile, tileKey } from './geometry';
+import type { Point, Rect, TileCoord } from './geometry';
+import { clamp, intersectingTiles, parseTileKey, sameTile, tileKey } from './geometry';
 import type { TileLoader } from './loader';
+import type { Affine } from './affine';
+import { applyAffine, transformedAABB } from './affine';
 
 /** 单块状态机：空闲 -> 加载中 -> 就绪 / 缺块（可重试）。 */
 export type TileStatus = 'idle' | 'loading' | 'ready' | 'missing';
@@ -133,9 +135,22 @@ export class TileStore {
     }
   }
 
-  /** 观察窗移到新位置：确保该处红外块（及外一圈）在请求中。 */
-  ensureIrAround(worldRect: Rect): void {
-    this.syncViewport(worldRect, ['ir']);
+  /**
+   * 观察窗校正取块：把观察窗视野（可见光坐标、center ± halfSize）经校正矩阵
+   * 映射到红外原图坐标，请求其包围盒覆盖的红外原图块（含外一圈预取）。
+   * 校正为 null 时按恒等处理（对齐卷即请求窗周的红外块）。
+   */
+  ensureIrForLens(center: Point, halfSize: number, matrix: Affine | null): void {
+    const aabb = transformedAABB(
+      { x: center.x - halfSize, y: center.y - halfSize, w: halfSize * 2, h: halfSize * 2 },
+      matrix,
+    );
+    const grid = { cols: this.scroll.cols, rows: this.scroll.rows, tileSize: this.scroll.tileSize };
+    for (const coord of intersectingTiles(aabb, grid, 1)) {
+      const key = `ir|${tileKey(coord.col, coord.row)}`;
+      if (this.retrySuppressed.has(key)) continue;
+      this.requestTile('ir', coord);
+    }
   }
 
   private requestTile(layer: LayerId, coord: TileCoord): void {
@@ -231,10 +246,17 @@ export class TileStore {
   /**
    * 落标资格判定（核心业务规则）：
    * - 可见光：指针所在分块必须就绪；
-   * - 红外：观察窗已开启，且窗中心所在分块必须与落标点同卷同一分块并就绪。
+   * - 红外：观察窗已开启，且窗中心与落标点为同卷同一分块；
+   * - 红外取样：窗心可见光位置经校正矩阵映射后的取样点必须落在
+   *   红外原图图幅内（否则“映射出界”），且该处红外原图块已就绪。
+   *   邻近块缺失不影响本处落标——只看取样点所在的那一块。
    * 返回不可落标的原因，null 表示可以落标。
    */
-  canPlaceMark(worldPoint: { x: number; y: number }, lens: LensState | null): string | null {
+  canPlaceMark(
+    worldPoint: { x: number; y: number },
+    lens: LensState | null,
+    correction: Affine | null = null,
+  ): string | null {
     const grid = { cols: this.scroll.cols, rows: this.scroll.rows, tileSize: this.scroll.tileSize };
     const target = intersectingTiles(
       { x: worldPoint.x, y: worldPoint.y, w: 1, h: 1 },
@@ -252,10 +274,30 @@ export class TileStore {
     if (!sameTile(lens.centerTile, target)) {
       return '观察窗未对准同一位置（须显示同卷同一分块的红外图）';
     }
-    if (!this.isReady('ir', target)) {
+    const sample = this.irSamplePoint(worldPoint, correction);
+    if (!sample) {
+      return '红外取样位置映射出界（超出红外原图图幅），不能落标';
+    }
+    if (!this.isReady('ir', sample)) {
       return '该位置红外图块缺失，不能落标';
     }
     return null;
+  }
+
+  /**
+   * 可见光世界点经校正矩阵映射后的红外取样分块；
+   * 映射出红外原图图幅时返回 null（调用方提示“映射出界”）。
+   */
+  irSamplePoint(worldPoint: Point, correction: Affine | null): TileCoord | null {
+    const p = correction ? applyAffine(correction, worldPoint) : worldPoint;
+    if (p.x < 0 || p.y < 0 || p.x > this.scroll.width || p.y > this.scroll.height) {
+      return null;
+    }
+    const ts = this.scroll.tileSize;
+    return {
+      col: clamp(Math.floor(p.x / ts), 0, this.scroll.cols - 1),
+      row: clamp(Math.floor(p.y / ts), 0, this.scroll.rows - 1),
+    };
   }
 }
 

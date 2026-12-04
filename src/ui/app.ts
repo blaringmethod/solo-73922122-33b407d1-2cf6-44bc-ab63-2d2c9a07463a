@@ -12,7 +12,9 @@ import {
 import { MarkStore, type Mark } from '../lib/marks';
 import { FaultSimulator, BrowserTileLoader } from '../lib/faultSim';
 import { TileStore, type LensState } from '../lib/tileStore';
-import { drawLens, drawStage, viewWorldRect, LENS_SIZE } from './renderer';
+import { CorrectionStore, demoPairsFor, type PointPair } from '../lib/correction';
+import { applyAffine, transformedAABB, type Affine } from '../lib/affine';
+import { drawLens, drawStage, viewWorldRect, LENS_SIZE, type LensDebugInfo } from './renderer';
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 8;
@@ -25,6 +27,7 @@ export class ReviewApp {
   private readonly lensCanvas = document.getElementById('lens-canvas') as HTMLCanvasElement;
   private readonly lensOverlay = document.getElementById('lens-overlay') as HTMLElement;
   private readonly lensCoords = document.getElementById('lens-coords') as HTMLElement;
+  private readonly lensTitle = document.getElementById('lens-title') as HTMLElement;
   private readonly eligibilityEl = document.getElementById('eligibility') as HTMLElement;
   private readonly toastEl = document.getElementById('toast') as HTMLElement;
   private readonly markListEl = document.getElementById('mark-list') as HTMLElement;
@@ -34,6 +37,9 @@ export class ReviewApp {
   private readonly fault = new FaultSimulator();
   private readonly store: TileStore;
   private readonly marks = new MarkStore();
+  private readonly corrections = new CorrectionStore();
+  /** 最近一帧观察窗调试信息（端到端自测用） */
+  private lensInfo: LensDebugInfo | null = null;
 
   private view: ViewTransform;
   private lens: LensState = { open: false, centerX: 0, centerY: 0, centerTile: { col: -1, row: -1 } };
@@ -57,6 +63,7 @@ export class ReviewApp {
     this.bindCanvas();
     this.bindToolbar();
     this.bindFaultPanel();
+    this.bindCorrectionPanel();
     this.store.subscribe(() => this.scheduleFrame());
     this.marks.subscribe(() => {
       this.renderMarkList();
@@ -84,6 +91,27 @@ export class ReviewApp {
 
   get faultSimulator(): FaultSimulator {
     return this.fault;
+  }
+
+  /** 自测/调试用：各卷的仿射校正仓库 */
+  get correctionStore(): CorrectionStore {
+    return this.corrections;
+  }
+
+  /** 自测/调试用：最近一帧观察窗信息 */
+  get lastLensInfo(): LensDebugInfo | null {
+    return this.lensInfo;
+  }
+
+  /** 自测/调试用：可见光世界点经当前卷校正后的红外取样位置 */
+  sampleIr(x: number, y: number): Point {
+    const m = this.currentMatrix();
+    return m ? applyAffine(m, { x, y }) : { x, y };
+  }
+
+  /** 当前卷生效的校正矩阵（未校正为 null，按恒等处理） */
+  private currentMatrix(): Affine | null {
+    return this.corrections.matrixFor(this.store.getScroll().id);
   }
 
   get currentView(): ViewTransform {
@@ -123,16 +151,32 @@ export class ReviewApp {
   private syncViewport(): void {
     const w = this.stage.clientWidth;
     const h = this.stage.clientHeight;
-    this.store.syncViewport(viewWorldRect(this.view, w, h));
+    // 主舞台只画可见光层：视口预取只取可见光块
+    this.store.syncViewport(viewWorldRect(this.view, w, h), ['visible']);
     if (this.lens.open) {
+      // 红外按需取块：观察窗视野经校正矩阵映射到红外原图后的覆盖区
       const ts = this.store.getScroll().tileSize;
-      this.store.ensureIrAround({
-        x: this.lens.centerX - ts * 1.5,
-        y: this.lens.centerY - ts * 1.5,
-        w: ts * 3,
-        h: ts * 3,
-      });
+      this.store.ensureIrForLens(
+        { x: this.lens.centerX, y: this.lens.centerY },
+        ts / 2,
+        this.currentMatrix(),
+      );
     }
+  }
+
+  /** 观察窗校正后的红外覆盖区（供缺块查询/重试）；窗未开时返回 null。 */
+  private irLensRegion(): { x: number; y: number; w: number; h: number } | null {
+    if (!this.lens.open) return null;
+    const ts = this.store.getScroll().tileSize;
+    return transformedAABB(
+      {
+        x: this.lens.centerX - ts / 2,
+        y: this.lens.centerY - ts / 2,
+        w: ts,
+        h: ts,
+      },
+      this.currentMatrix(),
+    );
   }
 
   /* ---------------- 画布交互 ---------------- */
@@ -238,33 +282,48 @@ export class ReviewApp {
   }
 
   private drawLens(): void {
-    if (!this.lens.open || !this.pointerInside) return;
-    const { centerMissing, centerTile } = drawLens(
+    if (!this.lens.open || !this.pointerInside) {
+      this.lensInfo = null;
+      return;
+    }
+    const corrected = this.currentMatrix() !== null;
+    this.lensTitle.textContent = corrected
+      ? '红外观察窗 · 已应用仿射校正'
+      : '红外观察窗 · 未校正（原图坐标）';
+    const info = drawLens(
       this.lensCanvas,
       this.store,
       { x: this.lens.centerX, y: this.lens.centerY },
       this.dpr,
+      this.currentMatrix(),
     );
+    this.lensInfo = info;
     const scroll = this.store.getScroll();
     this.lensCoords.textContent =
-      `${scroll.name} · 块[${centerTile.col}, ${centerTile.row}] · ` +
-      `(${Math.round(this.lens.centerX)}, ${Math.round(this.lens.centerY)})`;
+      `${scroll.name} · 块[${info.centerTile.col}, ${info.centerTile.row}] · ` +
+      `(${Math.round(this.lens.centerX)}, ${Math.round(this.lens.centerY)})` +
+      (info.sampleInBounds
+        ? ` → 红外取样 (${Math.round(info.sample.x)}, ${Math.round(info.sample.y)})` +
+          ` 块[${info.sampleTile.col}, ${info.sampleTile.row}]`
+        : ' → 红外取样出界');
 
-    const inBounds =
-      centerTile.col >= 0 &&
-      centerTile.row >= 0 &&
-      centerTile.col < scroll.cols &&
-      centerTile.row < scroll.rows;
-    if (!inBounds) {
+    if (!info.inScroll) {
       this.lensOverlay.hidden = false;
       this.lensOverlay.textContent = '指针已超出卷轴范围';
       return;
     }
-    const entry = this.store.getTile('ir', centerTile.col, centerTile.row);
-    if (entry.status === 'missing') {
+    if (!info.sampleInBounds) {
       this.lensOverlay.hidden = false;
-      this.lensOverlay.textContent = `红外缺块 [${centerTile.col},${centerTile.row}]，请重试；该位置暂不可落标`;
-    } else if (centerMissing) {
+      this.lensOverlay.textContent =
+        '红外取样位置映射出界（超出红外原图图幅）；该位置不可落标';
+      return;
+    }
+    if (info.sampleStatus === 'missing') {
+      this.lensOverlay.hidden = false;
+      this.lensOverlay.textContent =
+        `红外缺块 [${info.sampleTile.col},${info.sampleTile.row}]（校正取样块），` +
+        '请重试；该位置暂不可落标';
+    } else if (info.sampleStatus !== 'ready') {
       this.lensOverlay.hidden = false;
       this.lensOverlay.textContent = '红外图块加载中…';
     } else {
@@ -281,7 +340,7 @@ export class ReviewApp {
       return;
     }
     const world = screenToWorld(this.pointer, this.view);
-    const reason = this.store.canPlaceMark(world, this.lens.open ? this.lens : null);
+    const reason = this.store.canPlaceMark(world, this.lens.open ? this.lens : null, this.currentMatrix());
     if (reason === null) {
       this.eligibilityEl.className = 'eligibility ok';
       this.eligibilityEl.textContent = '可落标：可见光已就绪，观察窗正显示同卷同位置红外图';
@@ -292,7 +351,7 @@ export class ReviewApp {
   }
 
   private placeMarkAt(world: Point): void {
-    const reason = this.store.canPlaceMark(world, this.lens.open ? this.lens : null);
+    const reason = this.store.canPlaceMark(world, this.lens.open ? this.lens : null, this.currentMatrix());
     if (reason !== null) {
       this.toast(reason);
       return;
@@ -355,8 +414,11 @@ export class ReviewApp {
     document.getElementById('btn-retry-view')!.addEventListener('click', () => {
       const missing = this.store.missingIn(
         viewWorldRect(this.view, this.stage.clientWidth, this.stage.clientHeight),
-        'both',
+        'visible',
       );
+      // 红外缺块按“观察窗校正后的覆盖区”判定，而不是按可见光视口
+      const irRegion = this.irLensRegion();
+      if (irRegion) missing.push(...this.store.missingIn(irRegion, 'ir'));
       if (missing.length === 0) {
         this.toast('当前视口没有缺块', false);
         return;
@@ -402,6 +464,7 @@ export class ReviewApp {
     this.updateLensCenter();
     this.renderTabs();
     this.renderMarkList();
+    this.renderCorrectionStatus();
     this.syncViewport();
     this.positionLens();
     this.scheduleFrame();
@@ -445,6 +508,7 @@ export class ReviewApp {
       this.store.switchScroll(getScroll(m.scrollId));
       this.renderTabs();
       this.renderMarkList();
+      this.renderCorrectionStatus();
     }
     const scale = Math.max(this.view.scale, 0.6);
     this.view = {
@@ -516,6 +580,109 @@ export class ReviewApp {
       const retried = this.store.retryAllMissing('both');
       this.toast(retried.length ? `已重试全部 ${retried.length} 个缺块` : '当前没有缺块', !retried.length);
     });
+  }
+
+  /* ---------------- 仿射校正面板 ---------------- */
+
+  private pairInput(point: number, axis: 'vx' | 'vy' | 'ix' | 'iy'): HTMLInputElement {
+    return document.getElementById(`p${point}${axis}`) as HTMLInputElement;
+  }
+
+  /** 读取面板中的三对同名点；无法解析的坐标记为 NaN，交给校验统一提示。 */
+  private readPairsFromPanel(): PointPair[] {
+    const num = (el: HTMLInputElement): number => {
+      const t = el.value.trim();
+      if (t === '') return NaN;
+      const n = Number(t);
+      return Number.isFinite(n) ? n : NaN;
+    };
+    const pairs: PointPair[] = [];
+    for (let i = 1; i <= 3; i++) {
+      pairs.push({
+        visible: { x: num(this.pairInput(i, 'vx')), y: num(this.pairInput(i, 'vy')) },
+        ir: { x: num(this.pairInput(i, 'ix')), y: num(this.pairInput(i, 'iy')) },
+      });
+    }
+    return pairs;
+  }
+
+  private fillPairsToPanel(pairs: PointPair[]): void {
+    pairs.forEach((p, i) => {
+      this.pairInput(i + 1, 'vx').value = String(p.visible.x);
+      this.pairInput(i + 1, 'vy').value = String(p.visible.y);
+      this.pairInput(i + 1, 'ix').value = String(p.ir.x);
+      this.pairInput(i + 1, 'iy').value = String(p.ir.y);
+    });
+  }
+
+  private bindCorrectionPanel(): void {
+    document.getElementById('btn-apply-correction')!.addEventListener('click', () => {
+      const scroll = this.store.getScroll();
+      const result = this.corrections.apply(scroll, this.readPairsFromPanel());
+      if (result.ok) {
+        this.renderCorrectionStatus();
+        this.toast(
+          `已应用 ${scroll.name} 的仿射校正（观察窗与落标判定即刻生效）`,
+          false,
+        );
+        // 校正改变红外取块区域，立即重新按需取块并重绘
+        this.syncViewport();
+        this.scheduleFrame();
+      } else {
+        const kept = this.corrections.get(scroll.id);
+        this.renderCorrectionStatus(result.reason);
+        this.toast(
+          kept
+            ? `校正未应用：${result.reason}。已保留该卷上次生效的校正。`
+            : `校正未应用：${result.reason}。该卷仍未校正。`,
+        );
+      }
+    });
+
+    document.getElementById('btn-fill-demo')!.addEventListener('click', () => {
+      const scroll = this.store.getScroll();
+      this.fillPairsToPanel(demoPairsFor(scroll));
+      this.renderCorrectionStatus();
+      this.toast(
+        scroll.skew
+          ? '已填入本卷推荐同名点（可见光 → 红外原图），点“应用校正”生效'
+          : '本卷两层已对齐，已填入恒等示例点（应用后等价于不校正）',
+        false,
+      );
+    });
+
+    document.getElementById('btn-clear-correction')!.addEventListener('click', () => {
+      const scroll = this.store.getScroll();
+      this.corrections.clear(scroll.id);
+      this.renderCorrectionStatus();
+      this.syncViewport();
+      this.scheduleFrame();
+      this.toast(`已清除 ${scroll.name} 的校正（按未校正/恒等处理）`, false);
+    });
+
+    this.renderCorrectionStatus();
+  }
+
+  /** 刷新校正面板：输入框回填该卷生效中的三点，状态行显示当前状态/最近错误。 */
+  private renderCorrectionStatus(error?: string): void {
+    const scroll = this.store.getScroll();
+    const statusEl = document.getElementById('correction-status') as HTMLElement;
+    const current = this.corrections.get(scroll.id);
+    if (current) {
+      this.fillPairsToPanel(current.pairs);
+      const m = current.matrix;
+      statusEl.className = error ? 'correction-status err' : 'correction-status ok';
+      statusEl.textContent = error
+        ? `${error}（保留上次生效的校正）`
+        : `已生效：平移 (${m.e.toFixed(1)}, ${m.f.toFixed(1)}) · ` +
+          `旋转 ${((Math.atan2(m.b, m.a) * 180) / Math.PI).toFixed(2)}° · ` +
+          `缩放 ${Math.hypot(m.a, m.b).toFixed(4)}`;
+    } else {
+      statusEl.className = error ? 'correction-status err' : 'correction-status';
+      statusEl.textContent = error
+        ? `${error}（本卷尚未应用过校正）`
+        : `${scroll.name} 当前未校正（按恒等处理）`;
+    }
   }
 
   private toast(message: string, danger = true): void {

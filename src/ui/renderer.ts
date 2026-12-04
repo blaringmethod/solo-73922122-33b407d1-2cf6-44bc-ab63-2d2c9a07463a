@@ -1,7 +1,15 @@
 import type { Mark } from '../lib/marks';
-import type { Point, Rect, ViewTransform } from '../lib/geometry';
-import { worldToScreen } from '../lib/geometry';
+import type { Point, Rect, TileCoord, ViewTransform } from '../lib/geometry';
+import { tileAt, worldToScreen } from '../lib/geometry';
 import type { TileStore } from '../lib/tileStore';
+import type { Affine } from '../lib/affine';
+import {
+  applyAffine,
+  composeAffine,
+  invertAffine,
+  transformedAABB,
+  translation,
+} from '../lib/affine';
 
 const LENS_CSS = 240;
 
@@ -115,6 +123,37 @@ function drawMissingCell(
   }
 }
 
+function drawOutOfBoundsCell(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, size, size);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(150, 120, 220, 0.10)';
+  ctx.fillRect(x, y, size, size);
+  ctx.strokeStyle = 'rgba(150, 120, 220, 0.4)';
+  ctx.lineWidth = 1.5;
+  const step = 18;
+  for (let d = -size; d < size * 2; d += step) {
+    ctx.beginPath();
+    ctx.moveTo(x + d, y + size);
+    ctx.lineTo(x + d + size, y);
+    ctx.stroke();
+  }
+  ctx.restore();
+  if (size > 30) {
+    ctx.fillStyle = '#b39ddb';
+    ctx.font = 'bold 12px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('映射出界', x + size / 2, y + size / 2);
+    ctx.textAlign = 'start';
+  }
+}
+
 function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   ctx.save();
   ctx.beginPath();
@@ -131,16 +170,46 @@ function drawPin(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   ctx.restore();
 }
 
+/** 观察窗一帧的调试/状态信息（供 UI 提示与端到端自测）。 */
+export interface LensDebugInfo {
+  /** 窗心所在可见光分块 */
+  centerTile: TileCoord;
+  /** 窗心是否在卷轴图幅内 */
+  inScroll: boolean;
+  /** 窗心经校正后的红外取样点（红外原图坐标） */
+  sample: Point;
+  /** 取样点是否在红外原图图幅内 */
+  sampleInBounds: boolean;
+  /** 取样点所在红外分块（出界时为 clamp 后的值，仅供参考） */
+  sampleTile: TileCoord;
+  /** 取样块状态；出界时为 'out-of-bounds' */
+  sampleStatus: 'idle' | 'loading' | 'ready' | 'missing' | 'out-of-bounds';
+  /** 校正区域覆盖的网格内红外块（含跨块） */
+  neededTiles: TileCoord[];
+  /** 本帧实际拼绘的就绪块 */
+  drawnReady: TileCoord[];
+  /** 覆盖区内的缺块（可重试） */
+  missingTiles: TileCoord[];
+  /** 覆盖区伸出红外原图图幅的块数 */
+  outOfBoundsCells: number;
+}
+
 /**
- * 观察窗：以世界点 center 为中心绘制红外图层。
- * 缩放固定为“一块铺满观察窗”，相邻块自然露出边缘。
+ * 观察窗：以可见光世界点 center 为中心绘制校正后的红外图。
+ * 缩放固定为“一块铺满观察窗”。
+ *
+ * 校正矩阵 T（可见光 -> 红外原图）下，窗内每个可见光位置 p 的红外取样
+ * 位置为 T(p)。绘制时对每块红外原图块统一施加同一变换
+ * LensView ∘ T⁻¹ ∘ Translate(块原点)，跨块自然拼接；
+ * 覆盖区伸出红外图幅的画“映射出界”，取不到的块画“缺块”。
  */
 export function drawLens(
   canvas: HTMLCanvasElement,
   store: TileStore,
   center: Point,
   dpr: number,
-): { centerMissing: boolean; centerTile: { col: number; row: number } } {
+  matrix: Affine | null,
+): LensDebugInfo {
   const scroll = store.getScroll();
   const ts = scroll.tileSize;
   const ctx = canvas.getContext('2d')!;
@@ -152,32 +221,79 @@ export function drawLens(
   ctx.clearRect(0, 0, LENS_CSS, LENS_CSS);
   ctx.fillStyle = '#0c0a08';
   ctx.fillRect(0, 0, LENS_CSS, LENS_CSS);
+  // 校正带旋转/缩放，用高质量平滑避免字形锯齿
+  ctx.imageSmoothingQuality = 'high';
 
   const scale = LENS_CSS / ts;
-  const centerTile = {
-    col: Math.floor(center.x / ts),
-    row: Math.floor(center.y / ts),
+  const centerTile = tileAt(center.x, center.y, ts);
+  const inScroll =
+    center.x >= 0 && center.y >= 0 && center.x <= scroll.width && center.y <= scroll.height;
+
+  // 取样点与取样块
+  const sample = matrix ? applyAffine(matrix, center) : { ...center };
+  const sampleInBounds =
+    sample.x >= 0 && sample.y >= 0 && sample.x <= scroll.width && sample.y <= scroll.height;
+  const sampleTile = store.irSamplePoint(center, matrix) ?? {
+    col: Math.floor(sample.x / ts),
+    row: Math.floor(sample.y / ts),
   };
 
-  // 视野覆盖中心块及四邻
-  for (let row = centerTile.row - 1; row <= centerTile.row + 1; row++) {
-    for (let col = centerTile.col - 1; col <= centerTile.col + 1; col++) {
-      if (col < 0 || row < 0 || col >= scroll.cols || row >= scroll.rows) continue;
-      const sx = (col * ts - center.x) * scale + LENS_CSS / 2;
-      const sy = (row * ts - center.y) * scale + LENS_CSS / 2;
-      const size = ts * scale;
+  // 覆盖区：观察窗视野（可见光坐标）经 T 映射后的包围盒
+  const aabb = transformedAABB(
+    { x: center.x - ts / 2, y: center.y - ts / 2, w: ts, h: ts },
+    matrix,
+  );
+  const colMin = Math.floor(aabb.x / ts);
+  const colMax = Math.floor((aabb.x + aabb.w) / ts);
+  const rowMin = Math.floor(aabb.y / ts);
+  const rowMax = Math.floor((aabb.y + aabb.h) / ts);
+
+  // 绘制变换：css = LensView ∘ T⁻¹ ∘ Translate(块原点)
+  // LensView: css = (可见光坐标 - center) * scale + LENS_CSS/2
+  const inv = matrix ? invertAffine(matrix) : null;
+  const lensView: Affine = {
+    a: scale,
+    b: 0,
+    c: 0,
+    d: scale,
+    e: LENS_CSS / 2 - center.x * scale,
+    f: LENS_CSS / 2 - center.y * scale,
+  };
+  const base = inv ? composeAffine(lensView, inv) : lensView;
+
+  const neededTiles: TileCoord[] = [];
+  const drawnReady: TileCoord[] = [];
+  const missingTiles: TileCoord[] = [];
+  let outOfBoundsCells = 0;
+
+  for (let row = rowMin; row <= rowMax; row++) {
+    for (let col = colMin; col <= colMax; col++) {
+      const m = composeAffine(base, translation(col * ts, row * ts));
+      ctx.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * m.e, dpr * m.f);
+      const inGrid = col >= 0 && row >= 0 && col < scroll.cols && row < scroll.rows;
+      if (!inGrid) {
+        outOfBoundsCells += 1;
+        drawOutOfBoundsCell(ctx, 0, 0, ts);
+        continue;
+      }
+      neededTiles.push({ col, row });
       const entry = store.getTile('ir', col, row);
       if (entry.status === 'ready' && entry.bitmap) {
-        ctx.drawImage(entry.bitmap, sx, sy, size, size);
+        ctx.drawImage(entry.bitmap, 0, 0);
+        drawnReady.push({ col, row });
       } else if (entry.status === 'missing') {
-        drawMissingCell(ctx, sx, sy, size);
+        missingTiles.push({ col, row });
+        drawMissingCell(ctx, 0, 0, ts);
       } else {
-        drawPendingCell(ctx, sx, sy, size, entry.status === 'loading');
+        drawPendingCell(ctx, 0, 0, ts, entry.status === 'loading');
       }
+      // 红外原图分块参考线（随同一变换，便于核对拼接）
       ctx.strokeStyle = 'rgba(126, 220, 255, 0.18)';
-      ctx.strokeRect(sx + 0.5, sy + 0.5, size, size);
+      ctx.lineWidth = 1 / scale;
+      ctx.strokeRect(0, 0, ts, ts);
     }
   }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   // 中心十字
   ctx.strokeStyle = 'rgba(126, 220, 255, 0.9)';
@@ -189,17 +305,21 @@ export function drawLens(
   ctx.lineTo(LENS_CSS / 2, LENS_CSS / 2 + 14);
   ctx.stroke();
 
-  const centerEntry =
-    centerTile.col >= 0 &&
-    centerTile.row >= 0 &&
-    centerTile.col < scroll.cols &&
-    centerTile.row < scroll.rows
-      ? store.getTile('ir', centerTile.col, centerTile.row)
-      : null;
+  const sampleStatus: LensDebugInfo['sampleStatus'] = !inScroll || !sampleInBounds
+    ? 'out-of-bounds'
+    : store.getTile('ir', sampleTile.col, sampleTile.row).status;
 
   return {
-    centerMissing: !centerEntry || centerEntry.status !== 'ready',
     centerTile,
+    inScroll,
+    sample,
+    sampleInBounds,
+    sampleTile,
+    sampleStatus,
+    neededTiles,
+    drawnReady,
+    missingTiles,
+    outOfBoundsCells,
   };
 }
 

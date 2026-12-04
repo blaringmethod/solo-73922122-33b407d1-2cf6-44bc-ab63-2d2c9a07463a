@@ -35,7 +35,7 @@
 
           <!-- 红外观察窗（随指针移动） -->
           <div id="lens" class="lens" hidden>
-            <div class="lens-title">红外观察窗 · 同卷同位置</div>
+            <div class="lens-title" id="lens-title">红外观察窗 · 同卷同位置</div>
             <canvas id="lens-canvas" width="240" height="240"></canvas>
             <div id="lens-overlay" class="lens-overlay" hidden></div>
             <div id="lens-coords" class="lens-coords"></div>
@@ -51,6 +51,42 @@
           <section class="panel">
             <h2>图块状态</h2>
             <div id="tile-status" class="tile-status"></div>
+          </section>
+
+          <section class="panel">
+            <h2>红外仿射校正</h2>
+            <p class="fault-note" style="margin: 0 0 8px">
+              红外重拍错位时，为当前卷填三对同名点的原图像素坐标（可见光 → 红外），
+              应用仿射校正。三点共线或坐标越界会被拒绝，并保留上次生效的校正。
+            </p>
+            <div class="pair-grid">
+              <span class="pair-label"></span>
+              <span class="pair-label">可见光 x</span>
+              <span class="pair-label">可见光 y</span>
+              <span class="pair-label">红外 x</span>
+              <span class="pair-label">红外 y</span>
+              <span class="pair-label">点 1</span>
+              <input id="p1vx" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p1vy" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p1ix" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p1iy" type="text" inputmode="decimal" autocomplete="off" />
+              <span class="pair-label">点 2</span>
+              <input id="p2vx" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p2vy" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p2ix" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p2iy" type="text" inputmode="decimal" autocomplete="off" />
+              <span class="pair-label">点 3</span>
+              <input id="p3vx" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p3vy" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p3ix" type="text" inputmode="decimal" autocomplete="off" />
+              <input id="p3iy" type="text" inputmode="decimal" autocomplete="off" />
+            </div>
+            <div class="fault-buttons">
+              <button id="btn-apply-correction" type="button">应用校正</button>
+              <button id="btn-fill-demo" type="button">填入推荐点</button>
+              <button id="btn-clear-correction" type="button">清除</button>
+            </div>
+            <div id="correction-status" class="correction-status"></div>
           </section>
 
           <section class="panel">

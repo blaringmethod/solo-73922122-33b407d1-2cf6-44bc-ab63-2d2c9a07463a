@@ -290,6 +290,81 @@ describe('TileStore：落标资格规则', () => {
   });
 });
 
+describe('TileStore：仿射校正下的取块与落标', () => {
+  /** 平移校正：可见光 (x,y) -> 红外 (x+300, y-20) */
+  const shift = { a: 1, b: 0, c: 0, d: 1, e: 300, f: -20 };
+
+  it('ensureIrForLens 按校正后的覆盖区请求红外原图块', () => {
+    const loader = new FakeLoader();
+    const store = new TileStore(scrollA, loader);
+    // 观察窗中心 (400, 400)，视野半宽 128 -> 可见光区域 (272..528, 272..528)
+    // 经平移 (300, -20) -> 红外区域 (572..828, 252..508)，跨块 (2..3, 0..1)
+    store.ensureIrForLens({ x: 400, y: 400 }, 128, shift);
+    const irCalls = new Set(
+      loader.calls.filter((c) => c.layer === 'ir').map((c) => `${c.col}_${c.row}`),
+    );
+    // 覆盖区相交块（含外一圈预取）应包含 (2,0) 与 (3,1)，不含未平移时的 (1,1)
+    expect(irCalls.has('2_0')).toBe(true);
+    expect(irCalls.has('3_1')).toBe(true);
+    expect(irCalls.has('0_0')).toBe(false);
+    // 不请求可见光层
+    expect(loader.calls.some((c) => c.layer === 'visible')).toBe(false);
+  });
+
+  it('校正后落标看取样点所在块：邻近块缺失不妨碍', async () => {
+    const loader = new FakeLoader();
+    const store = new TileStore(scrollA, loader);
+    // 让可见光 (1,1) 与红外 (2,1) 就绪；红外 (1,1)（未校准时会看的块）缺失
+    loader.failOnce.add('ir|1_1');
+    store.syncViewport({ x: 0, y: 0, w: 1, h: 1 }); // col/row 0..1
+    store.ensureIrForLens({ x: 400, y: 400 }, 128, shift); // 红外 (2,1) 等
+    loader.flush();
+    await tick();
+    expect(store.getTile('visible', 1, 1).status).toBe('ready');
+    expect(store.getTile('ir', 1, 1).status).toBe('missing'); // 邻近块缺失
+    expect(store.getTile('ir', 2, 1).status).toBe('ready'); // 取样块就绪
+
+    // 窗心 (400,400) 经平移 -> (700, 380) -> 红外块 (2, 1)
+    const lens = { open: true, centerX: 400, centerY: 400, centerTile: { col: 1, row: 1 } };
+    expect(store.irSamplePoint({ x: 400, y: 400 }, shift)).toEqual({ col: 2, row: 1 });
+    // 取样块就绪 -> 可落标；邻近的 ir(1,1) 缺块不妨碍
+    expect(store.canPlaceMark({ x: 400, y: 400 }, lens, shift)).toBeNull();
+    // 不传校正（恒等）时看的是 ir(1,1) -> 缺失，不可落标
+    expect(store.canPlaceMark({ x: 400, y: 400 }, lens)).toContain('红外');
+  });
+
+  it('取样块缺失时不可落标，重试就绪后可落标', async () => {
+    const loader = new FakeLoader();
+    const store = new TileStore(scrollA, loader);
+    loader.failOnce.add('ir|2_1');
+    store.syncViewport({ x: 0, y: 0, w: 1, h: 1 });
+    store.ensureIrForLens({ x: 400, y: 400 }, 128, shift);
+    loader.flush();
+    await tick();
+    expect(store.getTile('ir', 2, 1).status).toBe('missing');
+    const lens = { open: true, centerX: 400, centerY: 400, centerTile: { col: 1, row: 1 } };
+    expect(store.canPlaceMark({ x: 400, y: 400 }, lens, shift)).toContain('缺失');
+
+    store.retryTile('ir', { col: 2, row: 1 });
+    loader.flush();
+    await tick();
+    expect(store.getTile('ir', 2, 1).status).toBe('ready');
+    expect(store.canPlaceMark({ x: 400, y: 400 }, lens, shift)).toBeNull();
+  });
+
+  it('取样位置映射出界时不可落标并提示出界', async () => {
+    const loader = new FakeLoader();
+    const store = new TileStore(scrollA, loader);
+    store.syncViewport({ x: 0, y: 0, w: scrollA.tileSize, h: scrollA.tileSize });
+    loader.flush();
+    await tick();
+    // 窗心靠近顶边：y=10，平移 -20 -> 取样 y=-10 出界
+    const lens = { open: true, centerX: 100, centerY: 10, centerTile: { col: 0, row: 0 } };
+    expect(store.irSamplePoint({ x: 100, y: 10 }, shift)).toBeNull();
+    expect(store.canPlaceMark({ x: 100, y: 10 }, lens, shift)).toContain('映射出界');
+  });
+});
+
 describe('MarkStore：复查单跨卷与回位', () => {
   it('标记快照卷与坐标，可按卷过滤并删除', () => {
     const marks = new MarkStore();

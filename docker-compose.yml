@@ -1,0 +1,10 @@
+services:
+  scroll-review:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: scroll-ir-review:latest
+    container_name: scroll-ir-review
+    ports:
+      - "8080:80"
+    restart: unless-stopped

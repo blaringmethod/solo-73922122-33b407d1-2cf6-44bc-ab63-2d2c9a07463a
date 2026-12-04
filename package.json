@@ -1,0 +1,22 @@
+{
+  "name": "scroll-ir-review",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "长卷红外复查页：可见光/红外对齐分块浏览、红外观察窗、缺块重试与复查单",
+  "scripts": {
+    "gen:tiles": "node scripts/generate-tiles.mjs",
+    "dev": "npm run gen:tiles && vite",
+    "build": "npm run gen:tiles && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "e2e": "npm run build && node e2e/run-e2e.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.2",
+    "typescript": "~5.6.3",
+    "vite": "^5.4.10",
+    "vitest": "^2.1.4"
+  }
+}

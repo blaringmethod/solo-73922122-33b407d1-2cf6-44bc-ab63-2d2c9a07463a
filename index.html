@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>长卷红外复查台</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <h1>长卷红外复查台</h1>
+        </div>
+        <div id="scroll-tabs" class="scroll-tabs"></div>
+        <div class="topbar-hint">拖动平移 · 滚轮缩放 · 双击落标</div>
+      </header>
+
+      <main class="workspace">
+        <section class="stage" id="stage">
+          <canvas id="main-canvas"></canvas>
+
+          <div class="stage-toolbar">
+            <button id="btn-zoom-in" type="button">放大</button>
+            <button id="btn-zoom-out" type="button">缩小</button>
+            <button id="btn-fit" type="button">适配</button>
+            <span class="divider"></span>
+            <button id="btn-lens" type="button" aria-pressed="false">打开红外观察窗</button>
+            <button id="btn-place" type="button">在此落标</button>
+            <button id="btn-retry-view" type="button">重试视口缺块</button>
+          </div>
+
+          <div id="eligibility" class="eligibility" role="status"></div>
+          <div id="toast" class="toast" hidden></div>
+
+          <!-- 红外观察窗（随指针移动） -->
+          <div id="lens" class="lens" hidden>
+            <div class="lens-title">红外观察窗 · 同卷同位置</div>
+            <canvas id="lens-canvas" width="240" height="240"></canvas>
+            <div id="lens-overlay" class="lens-overlay" hidden></div>
+            <div id="lens-coords" class="lens-coords"></div>
+          </div>
+        </section>
+
+        <aside class="sidebar">
+          <section class="panel">
+            <h2>复查单</h2>
+            <div id="mark-list" class="mark-list"></div>
+          </section>
+
+          <section class="panel">
+            <h2>图块状态</h2>
+            <div id="tile-status" class="tile-status"></div>
+          </section>
+
+          <section class="panel">
+            <h2>缺块 / 迟到演练</h2>
+            <div class="fault-row">
+              <label for="fail-rate">随机缺块率</label>
+              <select id="fail-rate">
+                <option value="0" selected>0%</option>
+                <option value="0.15">15%</option>
+                <option value="0.3">30%</option>
+              </select>
+            </div>
+            <div class="fault-row">
+              <label for="latency">请求延迟 <span id="latency-val">0 ms</span></label>
+              <input id="latency" type="range" min="0" max="3000" step="100" value="0" />
+            </div>
+            <div class="fault-buttons">
+              <button id="btn-fail-visible" type="button">令下一块可见光缺块</button>
+              <button id="btn-fail-ir" type="button">令下一块红外缺块</button>
+            </div>
+            <button id="btn-retry-all" class="wide" type="button">重试全部缺块</button>
+            <p class="fault-note">
+              强制缺块仅生效一次，重试即恢复；延迟用于制造换卷后的“迟到”图块，
+              迟到响应会被会话代号拦截，不会串卷或错位。
+            </p>
+          </section>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,374 @@
+:root {
+  --bg: #1c1a17;
+  --panel: #26221d;
+  --panel-2: #2f2a23;
+  --line: #433c32;
+  --text: #ece4d6;
+  --muted: #a99c88;
+  --accent: #c89b5e;
+  --accent-2: #e0bd86;
+  --danger: #d97062;
+  --ok: #82b366;
+  --warn: #d8a94e;
+  font-family: 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+/* ---------- 顶栏 ---------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 18px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 30%, var(--accent-2), var(--accent));
+  box-shadow: 0 0 8px rgba(200, 155, 94, 0.6);
+}
+
+.brand h1 {
+  font-size: 18px;
+  margin: 0;
+  letter-spacing: 2px;
+}
+
+.scroll-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.scroll-tabs button {
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  padding: 6px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.scroll-tabs button.active {
+  color: #1c1a17;
+  background: var(--accent);
+  border-color: var(--accent-2);
+  font-weight: 700;
+}
+
+.topbar-hint {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---------- 工作区 ---------- */
+.workspace {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overlay: hidden;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 40%, #241f19 0%, #171410 100%);
+}
+
+#main-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+#main-canvas.panning {
+  cursor: grabbing;
+}
+
+.stage-toolbar {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  background: rgba(38, 34, 29, 0.92);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+}
+
+.stage-toolbar button,
+.fault-buttons button,
+.fault-row + button,
+.wide {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.stage-toolbar button:hover,
+.fault-buttons button:hover,
+.wide:hover {
+  border-color: var(--accent);
+  color: var(--accent-2);
+}
+
+.stage-toolbar .divider {
+  width: 1px;
+  height: 22px;
+  background: var(--line);
+  margin: 0 4px;
+}
+
+.eligibility {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  max-width: 60%;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  background: rgba(38, 34, 29, 0.92);
+  border: 1px solid var(--line);
+}
+
+.eligibility.ok {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.eligibility.no {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.toast {
+  position: absolute;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(217, 112, 98, 0.95);
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-size: 14px;
+  z-index: 30;
+}
+
+/* ---------- 观察窗 ---------- */
+.lens {
+  position: absolute;
+  width: 240px;
+  pointer-events: none;
+  background: #100e0b;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  z-index: 20;
+  overflow: hidden;
+}
+
+.lens-title {
+  font-size: 12px;
+  color: var(--accent-2);
+  padding: 6px 10px 2px;
+  letter-spacing: 1px;
+}
+
+#lens-canvas {
+  display: block;
+  width: 240px;
+  height: 240px;
+  background: #0c0a08;
+}
+
+.lens-overlay {
+  position: absolute;
+  inset: 26px 0 22px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 12px;
+  font-size: 13px;
+  color: var(--danger);
+  background: rgba(12, 10, 8, 0.82);
+}
+
+.lens-coords {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 10px 7px;
+  font-family: ui-monospace, monospace;
+}
+
+/* ---------- 侧栏 ---------- */
+.sidebar {
+  width: 320px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.panel h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: var(--accent-2);
+  letter-spacing: 1px;
+}
+
+.mark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.mark-empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mark-item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.mark-item:hover {
+  border-color: var(--accent);
+}
+
+.mark-item .mark-title {
+  font-size: 13px;
+  color: var(--accent-2);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.mark-item .mark-meta {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 3px;
+  font-family: ui-monospace, monospace;
+}
+
+.mark-item button {
+  background: transparent;
+  border: none;
+  color: var(--danger);
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.tile-status {
+  font-size: 12px;
+  line-height: 1.9;
+  color: var(--muted);
+}
+
+.tile-status .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+
+.dot.ready { background: var(--ok); }
+.dot.loading { background: var(--warn); }
+.dot.missing { background: var(--danger); }
+.dot.idle { background: #5c5347; }
+
+.fault-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.fault-row select,
+.fault-row input {
+  accent-color: var(--accent);
+}
+
+.fault-buttons {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.fault-buttons button {
+  flex: 1;
+  padding: 7px 4px;
+  line-height: 1.4;
+}
+
+.wide {
+  width: 100%;
+}
+
+.fault-note {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 10px 0 0;
+}
